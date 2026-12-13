@@ -1,4 +1,11 @@
-"""실행: python -m cardbot [run|check|preview 원고.txt]"""
+"""실행 방법
+  python -m cardbot              봇 실행
+  python -m cardbot setup        설정 도우미 (질문에 답하면 .env 자동 작성)
+  python -m cardbot set KEY=값   값 하나 넣기 (예: set TELEGRAM_BOT_TOKEN=123:ABC)
+  python -m cardbot telegram-id  봇에게 메시지 보낸 사람의 ID를 찾아 등록
+  python -m cardbot check        키·연결 상태 점검 (게시하지 않음)
+  python -m cardbot preview 원고.txt   카드 이미지만 만들어 보기
+"""
 from __future__ import annotations
 
 import sys
@@ -7,10 +14,13 @@ from pathlib import Path
 
 def check() -> None:
     """키·연결 상태 점검 (아무것도 게시하지 않는다)."""
-    from .config import Settings
+    from dotenv import load_dotenv
+
+    from .config import ROOT, Settings
     from .instagram import InstagramClient, InstagramError, TokenStore
     from .threads import ThreadsClient, ThreadsError
 
+    load_dotenv(ROOT / ".env", override=True)  # 방금 setup/set으로 바뀐 값 반영
     s = Settings()
     ok = True
     for name, val in [("TELEGRAM_BOT_TOKEN", s.telegram_token), ("TELEGRAM_ALLOWED_USER_IDS", s.allowed_user_ids),
@@ -63,6 +73,12 @@ def main() -> None:
     if cmd == "run":
         from .bot import run
         run()
+    elif cmd in ("setup", "set", "telegram-id"):
+        from .setup_wizard import main as wizard
+        code = wizard(sys.argv[1:])
+        if cmd == "setup" and code == 0:
+            check()
+        sys.exit(code)
     elif cmd == "check":
         check()
     elif cmd == "preview" and len(sys.argv) > 2:

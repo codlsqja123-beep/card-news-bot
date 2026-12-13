@@ -47,84 +47,27 @@ source .venv/bin/activate
 pip install -r requirements.txt
 playwright install chromium
 cp .env.example .env
+python -m cardbot setup     # 설정 도우미 (또는 Claude Code에 키를 붙여 넣기)
 ```
 
-이후 단계에서 받는 값을 `.env` 파일에 하나씩 채웁니다.
+## 키 발급과 연결 → [설정가이드.md](설정가이드.md)
 
----
+`.env` 파일을 직접 고칠 필요 없습니다. 키를 받을 때마다 둘 중 하나로 붙여 넣으면 됩니다.
 
-## 1단계 · 텔레그램 봇 만들기
+- **Claude Code에 붙여 넣기**: 이 폴더를 Claude Code로 열고 "텔레그램 봇 토큰이야. 넣어줘" + 토큰
+- **설정 도우미**: `python -m cardbot setup` 실행 후 질문마다 붙여 넣기 (승인자 텔레그램 ID도 자동으로 찾아 줌)
 
-1. 텔레그램에서 **@BotFather** 검색 → `/newbot` → 봇 이름과 아이디(`..._bot`)를 정합니다.
-2. 받은 토큰을 `.env`의 `TELEGRAM_BOT_TOKEN=`에 붙여 넣습니다.
-3. 터미널에서 `python -m cardbot` 실행 → 텔레그램에서 내 봇에게 `/myid` 를 보냅니다.
-4. 답장으로 온 숫자를 `TELEGRAM_ALLOWED_USER_IDS=`에 넣고, 터미널에서 `Ctrl+C`로 봇을 끕니다.
-   (승인할 사람이 여럿이면 `123,456` 처럼 쉼표로 구분)
-
-## 2단계 · 인스타그램 연결
-
-1. **인스타 계정을 프로페셔널 계정으로 전환**
-   인스타 앱 → 설정 → 계정 유형 및 도구 → 프로페셔널 계정으로 전환 (비즈니스 또는 크리에이터). 계정은 **공개** 상태여야 합니다.
-2. **Meta 개발자 앱 만들기**
-   [developers.facebook.com](https://developers.facebook.com/apps) → 앱 만들기 → 사용 사례에서 **Instagram API**(인스타그램 메시지·콘텐츠 관리) 선택.
-3. **API setup with Instagram login** 메뉴에서
-   - "Add account"로 내 인스타 계정을 추가합니다 (앱 역할 > 역할 에서 Instagram 테스터로 추가한 뒤 인스타 앱에서 초대를 수락해야 할 수 있습니다).
-   - 계정 옆 **Generate token** → 인스타 로그인 → 나온 토큰을 `.env`의 `IG_ACCESS_TOKEN=`에 넣습니다.
-   - 권한에 `instagram_business_basic`, `instagram_business_content_publish`가 포함돼야 합니다.
-4. 확인: `python -m cardbot check` → `✅ 인스타 연결: @내계정` 이 나오면 성공.
-
-> 앱 검수(App Review)는 **내가 관리하는 계정에 올릴 때는 필요 없는 것**이 Meta 문서의 원칙입니다(Standard Access).
-> 다만 개발 모드 앱에서 실제 게시가 되는지는 계정마다 첫 업로드로 확인해 주세요. 막히면 아래 '문제 해결'을 보세요.
-
-## 2-1단계 · 스레드 연결 (선택)
-
-스레드에도 올리려면 같은 Meta 개발자 앱에 Threads를 추가합니다. 쓰지 않으면 이 단계를 건너뛰세요 (인스타만 올라갑니다).
-반대로 인스타 토큰을 비우고 스레드만 쓸 수도 있습니다.
-
-1. Meta 개발자 앱 → 사용 사례 추가 → **Threads API 액세스** 선택.
-   권한에 `threads_basic`, `threads_content_publish`를 추가합니다.
-2. **앱 역할 > 역할 > 사람 추가 → "Threads 테스터"** 로 내 스레드 계정을 추가합니다.
-   그다음 스레드 웹(threads.com)에서 설정 > 계정 > **웹사이트 권한**에 들어가 초대를 수락합니다.
-3. [Graph API 탐색기](https://developers.facebook.com/tools/explorer/)에서 내 앱과 Threads를 선택하고, 위 두 권한으로 사용자 토큰을 발급합니다.
-   (앱 대시보드의 Threads 설정 화면에 토큰 생성 버튼이 있으면 그것을 써도 됩니다.)
-4. 받은 토큰이 1시간짜리 단기 토큰이면 60일짜리 장기 토큰으로 바꿔야 합니다. 터미널에서 다음을 실행하세요.
-   `<앱 시크릿>`은 앱 설정 > 기본 설정의 Threads 앱 시크릿입니다.
-   ```bash
-   curl "https://graph.threads.com/access_token?grant_type=th_exchange_token&client_secret=<앱 시크릿>&access_token=<단기 토큰>"
-   ```
-   응답의 `access_token`을 `.env`의 `THREADS_ACCESS_TOKEN=`에 넣습니다. 이후 연장은 봇이 자동으로 합니다.
-5. 확인: `python -m cardbot check` → `✅ 스레드 연결: @내계정`
-
-> Meta 문서상 앱 검수 없이도 **Threads 테스터로 등록한 계정**에는 게시할 수 있습니다.
+텔레그램 → 승인자 등록 → 인스타그램 → 스레드 → Cloudinary → (선택) AI 키 순서로,
+각 사이트에서 어디를 누르는지 [설정가이드.md](설정가이드.md)에 단계별로 적어 두었습니다.
 
 **스레드는 인스타와 이렇게 다르게 올라갑니다**
 
-- 본문은 500자까지입니다. 넘으면 잘라서 `…`을 붙입니다. 이모지는 한 글자를 여러 자로 셉니다.
-- 해시태그는 게시물당 **주제 태그 1개**만 됩니다. 캡션의 첫 번째 태그를 주제 태그로 붙이고, 나머지 태그는 본문에 넣지 않습니다.
+- 본문은 500자까지입니다. 넘으면 잘라서 `…`을 붙입니다.
+- 해시태그는 게시물당 **주제 태그 1개**만 됩니다. 캡션의 첫 번째 태그를 주제 태그로 붙입니다.
 - 한쪽만 실패하면 성공한 곳은 그대로 두고, 버튼을 누르면 **실패한 곳만** 다시 올립니다.
 
-## 3단계 · Cloudinary (이미지 공개 URL)
-
-인스타 API는 이미지 파일을 직접 받지 않고 **공개 URL**에서 내려받습니다. 그래서 이미지를 잠시 올려 둘 곳이 필요합니다.
-
-1. [cloudinary.com](https://cloudinary.com) 무료 가입
-2. Dashboard(또는 Settings > API Keys)에서 **Cloud name / API Key / API Secret**을 `.env`에 넣습니다.
-
-## 4단계 · AI 원고 생성 (선택)
-
-이미지만 보내도 캡션을 쓰고, 블로그 글을 길게 풀어 쓰게 하려면 [console.anthropic.com](https://console.anthropic.com)에서 API 키를 만들어 `ANTHROPIC_API_KEY=`에 넣습니다.
-비워 두면 직접 쓴 원고만 받습니다.
-
-## 5단계 · 브랜드
-
-```
-BRAND_NAME=머니노트          # 카드 하단·표지 배지
-BRAND_HANDLE=@money_note     # 표지·마지막 장에 표시
-BRAND_COLOR=#2B59FF          # 메인 색
-```
-
-카드 디자인을 바꾸려면 `cardbot/templates/card.html`을 수정하세요.
-`python -m cardbot preview sample.txt` 로 텔레그램·인스타 없이 이미지만 뽑아 볼 수 있습니다 (`data/preview/`).
+**브랜드와 카드 디자인**: `BRAND_NAME`, `BRAND_HANDLE`, `BRAND_COLOR` (설정 도우미 6번에서 입력).
+디자인은 `cardbot/templates/card.html`에서 바꾸고, `python -m cardbot preview sample.txt`로 이미지만 뽑아 볼 수 있습니다.
 
 ---
 
@@ -208,17 +151,17 @@ AI가 켜져 있으면 이미지와 캡션을 보고 1,500~2,500자 블로그 �
 
 - 인스타 API 게시 한도: 24시간 동안 계정당 50~100건 (Meta 문서에 두 숫자가 함께 적혀 있음). 스레드는 250건. 캐러셀은 1건으로 계산.
 - 이미지: JPEG, 4:5 비율, 8MB 이하 — 봇이 자동으로 맞춥니다.
-- 토큰을 60일 넘게 갱신하지 못하면(봇을 두 달 이상 꺼 두면) 만료됩니다. 2단계 3번에서 새로 발급해 `.env`에 넣고 `data/ig_token.json`을 지우세요.
+- 토큰을 60일 넘게 갱신하지 못하면(봇을 두 달 이상 꺼 두면) 만료됩니다. 설정가이드 3·4단계로 새로 발급해 다시 붙여 넣으세요.
 
 ## 문제 해결
 
 | 증상 | 확인할 것 |
 |---|---|
-| `Invalid OAuth access token` | 토큰을 다시 발급 → `.env` 교체 → `data/ig_token.json`(스레드는 `data/threads_token.json`) 삭제 |
+| `Invalid OAuth access token` | 토큰을 다시 발급해 붙여 넣기 (Claude Code에 "넣어줘" 또는 `python -m cardbot setup`) |
 | 스레드 `permission` 오류 | Threads 테스터 초대를 수락했는지, 토큰에 `threads_content_publish` 권한이 있는지 |
 | `Application does not have permission` | 앱 권한에 `instagram_business_content_publish`가 있는지, 계정이 앱에 추가됐는지 |
 | `Media download has failed` | Cloudinary 값이 맞는지, 이미지 URL이 브라우저에서 열리는지 |
-| 봇이 대답을 안 함 | `TELEGRAM_ALLOWED_USER_IDS`에 내 ID가 있는지 (`/myid`) |
+| 봇이 대답을 안 함 | 내 ID가 등록됐는지 — 봇에게 아무 말이나 보내고 `python -m cardbot telegram-id` (봇을 끄고 실행) |
 | 카드 글꼴이 기본 글꼴로 나옴 | 인터넷 연결 확인 (Pretendard 웹폰트를 CDN에서 불러옴) |
 
 ## 폴더 구조

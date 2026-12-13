@@ -21,8 +21,11 @@ class TokenStore:
         self._initial = initial_token
 
     def load(self) -> dict:
+        """연장된 토큰이 있으면 그것을, .env 토큰이 새로 바뀌었으면 .env 것을 쓴다."""
         if self.path.exists():
-            return json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text())
+            if data.get("env_token") in (None, self._initial):
+                return data
         return {"access_token": self._initial, "refreshed_at": None}
 
     @property
@@ -33,6 +36,7 @@ class TokenStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({
             "access_token": token,
+            "env_token": self._initial,   # 어떤 .env 토큰에서 연장된 것인지
             "expires_in": expires_in,
             "refreshed_at": datetime.now(timezone.utc).isoformat(),
         }))

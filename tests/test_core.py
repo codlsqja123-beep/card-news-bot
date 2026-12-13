@@ -116,3 +116,9 @@ def test_single_image_publish(tmp_path):
     assert ig.publish(["https://x/1.jpg"], "c") == "post1"
     posts = [prm for m, _, prm in log if m == "POST"]
     assert "is_carousel_item" not in posts[0] and posts[0]["caption"] == "c"
+
+
+def test_new_env_token_beats_old_refreshed_token(tmp_path):
+    TokenStore(tmp_path / "t.json", "OLD").save("REFRESHED", 100)
+    assert TokenStore(tmp_path / "t.json", "OLD").token == "REFRESHED"   # 같은 .env 토큰 → 연장본 사용
+    assert TokenStore(tmp_path / "t.json", "NEW").token == "NEW"         # .env에 새 토큰 → 새 토큰 사용
