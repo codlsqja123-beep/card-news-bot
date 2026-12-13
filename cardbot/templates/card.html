@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  :root { --brand: #2B59FF; --ink: #111418; --paper: #F6F4EF; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1350px; }
+  body {
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    color: var(--ink); background: var(--paper);
+    word-break: keep-all; overflow-wrap: anywhere;
+  }
+  .card { position: relative; width: 1080px; height: 1350px; padding: 110px 96px; display: flex; flex-direction: column; }
+  .brand { position: absolute; left: 96px; bottom: 72px; font-size: 30px; font-weight: 700; letter-spacing: -0.5px; opacity: .55; }
+  .page { position: absolute; right: 96px; bottom: 72px; font-size: 30px; font-weight: 600; opacity: .45; font-variant-numeric: tabular-nums; }
+
+  /* 표지 */
+  .cover { background: var(--brand); color: #fff; justify-content: flex-end; padding-bottom: 210px; }
+  .cover::before { content: ""; position: absolute; right: -180px; top: -180px; width: 640px; height: 640px; border-radius: 50%; background: rgba(255,255,255,.10); }
+  .cover::after { content: ""; position: absolute; right: 120px; top: 260px; width: 180px; height: 180px; border-radius: 50%; border: 18px solid rgba(255,255,255,.22); }
+  .cover .kicker { display: inline-block; align-self: flex-start; font-size: 34px; font-weight: 700; padding: 12px 26px; border-radius: 999px; background: rgba(255,255,255,.18); margin-bottom: 44px; }
+  .cover h1 { font-size: 112px; line-height: 1.16; font-weight: 900; letter-spacing: -3px; }
+  .cover p { margin-top: 40px; font-size: 44px; line-height: 1.45; font-weight: 500; opacity: .9; white-space: pre-line; }
+  .cover .brand, .cover .page { opacity: .8; }
+
+  /* 본문 */
+  .slide { justify-content: center; padding-bottom: 180px; }
+  .slide .num { font-size: 140px; font-weight: 900; color: var(--brand); line-height: 1; letter-spacing: -4px; }
+  .slide h2 { margin-top: 56px; font-size: 88px; line-height: 1.25; font-weight: 800; letter-spacing: -2px; }
+  .slide .bar { margin: 56px 0; width: 96px; height: 10px; border-radius: 5px; background: var(--brand); }
+  .slide p { font-size: 54px; line-height: 1.6; font-weight: 500; color: #33373d; white-space: pre-line; }
+
+  /* 마지막 장 */
+  .outro { background: var(--ink); color: #fff; justify-content: center; align-items: flex-start; }
+  .outro h2 { font-size: 88px; line-height: 1.22; font-weight: 900; letter-spacing: -2.5px; }
+  .outro h2 em { font-style: normal; color: var(--brand); filter: brightness(1.35); }
+  .outro .handle { margin-top: 60px; font-size: 52px; font-weight: 700; padding: 20px 36px; border-radius: 22px; background: var(--brand); }
+  .outro .actions { margin-top: 70px; display: flex; gap: 28px; font-size: 38px; font-weight: 600; opacity: .8; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  // 렌더러가 window.renderCard(data)를 호출한다.
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  window.renderCard = (d) => {
+    document.documentElement.style.setProperty("--brand", d.brandColor);
+    const brand = `<div class="brand">${esc(d.brandName)}</div>`;
+    const page = `<div class="page">${d.index} / ${d.total}</div>`;
+    let html = "";
+    if (d.kind === "cover") {
+      html = `<section class="card cover">
+        <span class="kicker">${esc(d.brandName)}</span>
+        <h1>${esc(d.title)}</h1>${d.subtitle ? `<p>${esc(d.subtitle)}</p>` : ""}
+        ${d.handle ? `<div class="brand">${esc(d.handle)}</div>` : ""}<div class="page">${d.index} / ${d.total}</div></section>`;
+    } else if (d.kind === "slide") {
+      html = `<section class="card slide">
+        <div class="num">${String(d.number).padStart(2, "0")}</div>
+        <h2>${esc(d.headline)}</h2><div class="bar"></div><p>${esc(d.body)}</p>${brand}${page}</section>`;
+    } else {
+      html = `<section class="card outro">
+        <h2>도움이 됐다면<br><em>저장</em>하고<br>다시 꺼내 보세요</h2>
+        ${d.handle ? `<div class="handle">${esc(d.handle)}</div>` : ""}
+        <div class="actions"><span>♡ 좋아요</span><span>↗ 공유</span><span>⌑ 저장</span></div>${page}</section>`;
+    }
+    document.getElementById("root").innerHTML = html;
+    return document.fonts.ready.then(() => true);
+  };
+</script>
+</body>
+</html>

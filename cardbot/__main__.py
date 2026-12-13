@@ -1,0 +1,59 @@
+"""실행: python -m cardbot [run|check|preview 원고.txt]"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+
+def check() -> None:
+    """키·연결 상태 점검 (아무것도 게시하지 않는다)."""
+    from .config import Settings
+    from .instagram import InstagramClient, InstagramError, TokenStore
+
+    s = Settings()
+    ok = True
+    for name, val in [("TELEGRAM_BOT_TOKEN", s.telegram_token), ("TELEGRAM_ALLOWED_USER_IDS", s.allowed_user_ids),
+                      ("IG_ACCESS_TOKEN", s.ig_access_token), ("CLOUDINARY_CLOUD_NAME", s.cloudinary_cloud_name),
+                      ("CLOUDINARY_API_KEY", s.cloudinary_api_key), ("CLOUDINARY_API_SECRET", s.cloudinary_api_secret)]:
+        print(f"{'✅' if val else '❌'} {name}")
+        ok &= bool(val)
+    print(f"{'✅' if s.anthropic_enabled else '➖'} AI 원고 생성 (선택) — {'켜짐' if s.anthropic_enabled else '꺼짐: 원고 직접 입력만 가능'}")
+    if s.ig_access_token:
+        try:
+            ig = InstagramClient(TokenStore(s.data_dir / "ig_token.json", s.ig_access_token), s.ig_user_id, s.ig_api_version)
+            me = ig.me()
+            print(f"✅ 인스타 연결: @{me.get('username')} (IG_USER_ID={me.get('user_id')})")
+        except InstagramError as e:
+            ok = False
+            print(f"❌ 인스타 연결 실패: {e}")
+    sys.exit(0 if ok else 1)
+
+
+def preview(path: str) -> None:
+    """텔레그램·인스타 없이 원고 파일을 카드 이미지로만 렌더링."""
+    from .config import Settings
+    from .content import parse_manual
+    from .render import render_cards
+
+    s = Settings()
+    card = parse_manual(Path(path).read_text())
+    out = s.data_dir / "preview"
+    for p in render_cards(card, out, s.brand_name, s.brand_handle, s.brand_color):
+        print(p)
+    print("\n[캡션]\n" + card.full_caption())
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "run":
+        from .bot import run
+        run()
+    elif cmd == "check":
+        check()
+    elif cmd == "preview" and len(sys.argv) > 2:
+        preview(sys.argv[2])
+    else:
+        print(__doc__)
+
+
+main()

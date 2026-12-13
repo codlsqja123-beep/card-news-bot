@@ -1,0 +1,6 @@
+python-telegram-bot[job-queue]>=22,<23
+anthropic>=2.20
+playwright==1.61.0  # 1.66+는 macOS 13에서 브라우저 설치가 안 됨
+pillow>=11
+httpx>=0.28
+python-dotenv>=1.0
