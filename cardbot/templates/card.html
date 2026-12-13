@@ -38,6 +38,23 @@
   .outro h2 em { font-style: normal; color: var(--brand); filter: brightness(1.35); }
   .outro .handle { margin-top: 60px; font-size: 52px; font-weight: 700; padding: 20px 36px; border-radius: 22px; background: var(--brand); }
   .outro .actions { margin-top: 70px; display: flex; gap: 28px; font-size: 38px; font-weight: 600; opacity: .8; }
+
+  /* 사진 카드: 사진을 꽉 채우고 글 쪽에 어두운 그라데이션 */
+  .photo { color: #fff; background: #111; padding: 96px 88px 150px; }
+  .photo > img.bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
+  .photo::after { content: ""; position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; }
+  .photo.pos-bottom { justify-content: flex-end; }
+  .photo.pos-bottom::after { bottom: 0; height: 62%; background: linear-gradient(to top, rgba(0,0,0,.86) 0%, rgba(0,0,0,.62) 45%, rgba(0,0,0,0) 100%); }
+  .photo.pos-top { justify-content: flex-start; padding-top: 120px; }
+  .photo.pos-top::after { top: 0; height: 62%; background: linear-gradient(to bottom, rgba(0,0,0,.86) 0%, rgba(0,0,0,.62) 45%, rgba(0,0,0,0) 100%); }
+  .photo > .txt { position: relative; z-index: 2; text-shadow: 0 2px 18px rgba(0,0,0,.35); }
+  .photo .brand, .photo .page { z-index: 2; color: #fff; opacity: .85; }
+  .photo .kicker { display: inline-block; font-size: 32px; font-weight: 700; padding: 12px 26px; border-radius: 999px; background: var(--brand); margin-bottom: 36px; }
+  .photo h1 { font-size: 104px; line-height: 1.16; font-weight: 900; letter-spacing: -3px; }
+  .photo h1 + p { margin-top: 32px; font-size: 44px; line-height: 1.45; font-weight: 600; opacity: .92; white-space: pre-line; }
+  .photo .num { display: inline-block; font-size: 34px; font-weight: 800; padding: 8px 22px; border-radius: 14px; background: var(--brand); margin-bottom: 30px; font-variant-numeric: tabular-nums; }
+  .photo h2 { font-size: 76px; line-height: 1.24; font-weight: 850; letter-spacing: -2px; }
+  .photo h2 + p { margin-top: 30px; font-size: 46px; line-height: 1.55; font-weight: 500; opacity: .94; white-space: pre-line; }
 </style>
 </head>
 <body>
@@ -50,7 +67,18 @@
     const brand = `<div class="brand">${esc(d.brandName)}</div>`;
     const page = `<div class="page">${d.index} / ${d.total}</div>`;
     let html = "";
-    if (d.kind === "cover") {
+    const bg = d.photo ? `<img class="bg" src="${d.photo}">` : "";
+    const pos = d.pos === "top" ? "pos-top" : "pos-bottom";
+    if (d.kind === "cover" && d.photo) {
+      html = `<section class="card photo ${pos}">${bg}<div class="txt">
+        <span class="kicker">${esc(d.brandName)}</span>
+        <h1>${esc(d.title)}</h1>${d.subtitle ? `<p>${esc(d.subtitle)}</p>` : ""}</div>
+        ${d.handle ? `<div class="brand">${esc(d.handle)}</div>` : ""}${page}</section>`;
+    } else if (d.kind === "slide" && d.photo) {
+      html = `<section class="card photo ${pos}">${bg}<div class="txt">
+        <span class="num">${String(d.number).padStart(2, "0")}</span>
+        <h2>${esc(d.headline)}</h2>${d.body ? `<p>${esc(d.body)}</p>` : ""}</div>${brand}${page}</section>`;
+    } else if (d.kind === "cover") {
       html = `<section class="card cover">
         <span class="kicker">${esc(d.brandName)}</span>
         <h1>${esc(d.title)}</h1>${d.subtitle ? `<p>${esc(d.subtitle)}</p>` : ""}
@@ -66,7 +94,8 @@
         <div class="actions"><span>♡ 좋아요</span><span>↗ 공유</span><span>⌑ 저장</span></div>${page}</section>`;
     }
     document.getElementById("root").innerHTML = html;
-    return document.fonts.ready.then(() => true);
+    const img = document.querySelector("img.bg");
+    return Promise.all([document.fonts.ready, img ? img.decode().catch(() => null) : null]).then(() => true);
   };
 </script>
 </body>

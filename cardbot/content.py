@@ -14,6 +14,7 @@ HASHTAG_LIMIT = 30
 class Slide:
     headline: str
     body: str = ""
+    pos: str = "bottom"   # 사진 카드에서 글 위치 (top/bottom) — 얼굴·주요 피사체를 가리지 않게
 
 
 @dataclass
@@ -23,6 +24,7 @@ class CardNews:
     slides: list[Slide] = field(default_factory=list)
     caption: str = ""
     hashtags: list[str] = field(default_factory=list)
+    cover_pos: str = "bottom"
 
     def full_caption(self) -> str:
         tags = " ".join("#" + t.lstrip("#").replace(" ", "") for t in self.hashtags[:HASHTAG_LIMIT])
@@ -40,6 +42,7 @@ class CardNews:
             slides=[Slide(**s) for s in d.get("slides", [])],
             caption=d.get("caption", ""),
             hashtags=list(d.get("hashtags", [])),
+            cover_pos=d.get("cover_pos", "bottom"),
         )
 
 
@@ -226,3 +229,39 @@ def caption_from_images(paths, note: str, model: str) -> CardNews:
     content = image_blocks(paths) + [{"type": "text", "text": f"메모(있으면 반영): {note or '없음'}"}]
     d = claude_json(CAPTION_SYSTEM, content, CAPTION_SCHEMA, model)
     return CardNews(title=d["title"], caption=d["caption"], hashtags=d["hashtags"])
+
+
+PHOTO_SYSTEM = """너는 디자인 스튜디오의 인스타그램 카드뉴스 에디터다. 첨부한 사진들로 사진 카드뉴스를 만든다.
+- 사진 1장 = 카드 1장. 첫 사진은 표지, 나머지 사진은 순서대로 본문 장이 된다. slides 개수는 정확히 (사진 수 - 1)개.
+- 사진에 실제로 보이는 것과 메모에 있는 내용만 쓴다. 보이지 않는 수치·장소명·고객명·사실을 지어내지 않는다.
+- 표지 title 16자 이내 후킹 문장, subtitle 20자 이내(없으면 빈 문자열).
+- 본문 장 headline 14자 이내, body 1~2줄(줄당 18자 안팎). 사진을 설명하되 사진을 보면 알 수 있는 말은 반복하지 않는다.
+- cover_pos와 각 slide의 pos는 글을 놓을 위치(top 또는 bottom). 사람 얼굴이나 주요 피사체가 없는 쪽을 고른다.
+- caption 3~6줄(첫 줄 후킹, 마지막 줄 저장·문의 권유), hashtags 5~12개(# 없이)."""
+
+
+def photo_schema() -> dict:
+    slide = {"type": "object",
+             "properties": {"headline": {"type": "string"}, "body": {"type": "string"},
+                            "pos": {"type": "string", "enum": ["top", "bottom"]}},
+             "required": ["headline", "body", "pos"], "additionalProperties": False}
+    return {"type": "object",
+            "properties": {"title": {"type": "string"}, "subtitle": {"type": "string"},
+                           "cover_pos": {"type": "string", "enum": ["top", "bottom"]},
+                           "slides": {"type": "array", "items": slide},
+                           "caption": {"type": "string"}, "hashtags": {"type": "array", "items": {"type": "string"}}},
+            "required": ["title", "subtitle", "cover_pos", "slides", "caption", "hashtags"],
+            "additionalProperties": False}
+
+
+def card_from_photos(photos, note: str, model: str, previous: "CardNews | None" = None) -> CardNews:
+    """사진(과 메모/수정 요청)으로 사진 카드뉴스 원고를 만든다."""
+    n = len(photos)
+    text = f"사진 수: {n}장 → 본문 장은 정확히 {max(n - 1, 1)}개.\n메모: {note or '없음'}"
+    if previous is not None:
+        text += f"\n\n[현재 원고]\n{json.dumps(previous.to_dict(), ensure_ascii=False)}\n위 원고를 메모의 요청대로 고쳐줘."
+    d = claude_json(PHOTO_SYSTEM, image_blocks(photos, max_images=20) + [{"type": "text", "text": text}],
+                    photo_schema(), model)
+    card = CardNews.from_dict(d)
+    card.slides = card.slides[: max(n - 1, 1)]
+    return card

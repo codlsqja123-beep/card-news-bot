@@ -49,3 +49,16 @@ def normalize_images(sources: list[Path], out_dir: Path) -> list[Path]:
         img.save(path, "JPEG", quality=93, optimize=True)
         out.append(path)
     return out
+
+
+def prepare_photos(sources: list[Path], out_dir: Path, max_side: int = 2160) -> list[Path]:
+    """사진 카드 배경용: 회전 정보 반영, RGB JPEG, 긴 변 2160px 이하 (비율은 그대로, 자르기는 렌더링 때)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for n, p in enumerate(sources, start=1):
+        img = ImageOps.exif_transpose(Image.open(p)).convert("RGB")
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+        path = out_dir / f"{n:02d}.jpg"
+        img.save(path, "JPEG", quality=92)
+        out.append(path)
+    return out

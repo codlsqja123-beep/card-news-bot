@@ -21,7 +21,7 @@ from . import blog as B
 from . import content as C
 from .config import Settings
 from .hosting import HostingError, upload_images
-from .images import normalize_images
+from .images import normalize_images, prepare_photos
 from .instagram import InstagramClient, InstagramError, TokenStore
 from .render import render_cards
 from .storage import Draft, DraftStore
@@ -29,6 +29,7 @@ from .threads import ThreadsClient, ThreadsError
 
 log = logging.getLogger("cardbot")
 
+MAX_PHOTO_CARDS = 19  # 사진 카드: 표지 + 본문 + 마지막 장 ≤ 20
 ALBUM_WAIT = 3.0   # 앨범(여러 장)이 다 도착할 때까지 기다리는 초
 MAX_IMAGES = 20    # 인스타 캐러셀 최대 장수
 
@@ -37,6 +38,8 @@ HELP = """카드뉴스 검토·승인 봇입니다.
 ① 디자인한 이미지를 여러 장 한 번에 보내면 그 순서대로 올립니다.
    · 사진 설명(캡션)에 쓴 글이 인스타 캡션이 됩니다. '태그:' 줄은 해시태그로.
    · 화질을 지키려면 '파일'로 보내세요 (사진으로 보내면 텔레그램이 압축합니다).
+   · 미리보기의 [🎨 이 사진으로 카드뉴스 만들기]를 누르면 사진 위에 제목·설명을 얹은
+     카드뉴스로 만들어 줍니다. (사진 설명에 원고를 쓰거나, AI가 사진을 보고 작성)
 ② 글로 원고를 보내면 템플릿으로 카드를 만들어 줍니다.
 ③ 주제만 보내면 AI가 원고를 씁니다. (Claude 설정 시)
 
@@ -93,6 +96,8 @@ class CardBot:
         rows = [[InlineKeyboardButton(label, callback_data=f"approve:{draft.id}")],
                 [InlineKeyboardButton("📝 블로그 원고만", callback_data=f"blog:{draft.id}"),
                  InlineKeyboardButton("✏️ 수정", callback_data=f"edit:{draft.id}")]]
+        if draft.kind == "images":
+            rows.insert(1, [InlineKeyboardButton("🎨 이 사진으로 카드뉴스 만들기", callback_data=f"cardify:{draft.id}")])
         last = []
         if self.s.anthropic_enabled:
             last.append(InlineKeyboardButton("🔁 다시 생성", callback_data=f"regen:{draft.id}"))
@@ -107,6 +112,45 @@ class CardBot:
             raise C.ContentError("AI 원고 생성이 꺼져 있습니다. 아래 형식으로 원고를 보내 주세요.\n\n" + C.MANUAL_HELP)
         return await asyncio.to_thread(C.generate_with_claude, text, self.s.claude_model, previous)
 
+    async def _photo_card(self, photos: list[Path], text: str, previous: C.CardNews | None = None) -> C.CardNews:
+        """사진 카드 원고: 원고 형식이면 그대로, 아니면 AI가 사진을 보고 작성 (text는 메모/수정 요청)."""
+        if C.looks_manual(text):
+            card = C.parse_manual(text)
+            if len(card.slides) > MAX_PHOTO_CARDS - 1:
+                raise C.ContentError(f"본문은 최대 {MAX_PHOTO_CARDS - 1}장까지 가능합니다.")
+            return card
+        if not self.s.anthropic_enabled:
+            raise C.ContentError(
+                "AI가 꺼져 있어 사진을 보고 글을 쓸 수 없습니다. 사진 순서에 맞춰 원고를 보내 주세요.\n"
+                "(첫 블록 = 1번 사진 표지, 다음 블록부터 = 2번, 3번 사진…)\n\n" + C.MANUAL_HELP)
+        return await asyncio.to_thread(C.card_from_photos, photos, text, self.s.claude_model, previous)
+
+    async def _cardify(self, q, draft: Draft, context, text: str | None = None) -> None:
+        """업로드한 사진 → 사진 위에 글을 얹은 카드뉴스 초안. text가 있으면 그것을 원고/메모로 쓴다."""
+        if q.data:
+            await q.edit_message_reply_markup(None)
+        notice = await q.message.reply_text("⏳ 사진으로 카드뉴스를 만드는 중…")
+        try:
+            src = sorted((self.store.dir(draft.id) / "src").glob("*"))[:MAX_PHOTO_CARDS]
+            new = self.store.new(C.CardNews(title=draft.card.title), source=draft.source, kind="photo")
+            photos = await asyncio.to_thread(prepare_photos, src, self.store.dir(new.id) / "photos")
+            new.card = await self._photo_card(photos, text if text is not None else draft.source)
+            if text is not None:
+                new.source = text
+            self.store.save(new)
+            draft.status = "cancelled"
+            self.store.save(draft)
+            await self._send_preview(q.message.chat_id, new, context)
+            await notice.delete()
+        except C.ContentError as e:
+            await notice.edit_text(f"⚠️ {e}")
+            context.user_data["cardify"] = draft.id  # 다음 메시지를 이 사진들의 원고로 받는다
+            await q.message.reply_text("사진 순서에 맞춘 원고를 보내 주시면 그 원고로 카드뉴스를 만듭니다.\n"
+                                       "그냥 올리려면 위 초안의 버튼을 쓰세요.", reply_markup=self.keyboard(draft))
+        except Exception as e:
+            log.exception("cardify failed")
+            await notice.edit_text(f"⚠️ 카드뉴스 만들기 실패: {e}")
+
     async def _send_review(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
         n = len(self.store.images(draft.id))
         caption = draft.card.full_caption() or "(캡션 없음 — ✏️ 수정으로 캡션을 보내 주세요)"
@@ -119,9 +163,10 @@ class CardBot:
         )
 
     async def _send_preview(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if draft.kind == "template":
+        if draft.kind in ("template", "photo"):
+            photos = self.store.photos(draft.id) if draft.kind == "photo" else None
             await asyncio.to_thread(render_cards, draft.card, self.store.dir(draft.id),
-                                    self.s.brand_name, self.s.brand_handle, self.s.brand_color)
+                                    self.s.brand_name, self.s.brand_handle, self.s.brand_color, photos)
         for group in _chunks(self.store.images(draft.id)):
             media = [InputMediaPhoto(p.read_bytes()) for p in group]
             if len(media) == 1:
@@ -165,6 +210,11 @@ class CardBot:
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.effective_message
         text = msg.text or ""
+        cardify_id = context.user_data.pop("cardify", None)
+        if cardify_id and (src := self.store.get(cardify_id)) and src.status == "pending":
+            fake_q = type("Q", (), {"data": None, "message": msg})()
+            await self._cardify(fake_q, src, context, text=text)
+            return
         editing_id = context.user_data.pop("editing", None)
         old = self.store.get(editing_id) if editing_id else None
         if old and old.status == "pending" and old.kind == "images":
@@ -172,6 +222,15 @@ class CardBot:
             return
         notice = await msg.reply_text("⏳ 수정본을 만드는 중…" if old else "⏳ 카드뉴스를 만드는 중…")
         try:
+            if old and old.status == "pending" and old.kind == "photo":
+                card = await self._photo_card(self.store.photos(old.id), text, previous=old.card)
+                old.status = "cancelled"
+                self.store.save(old)
+                draft = self.store.new(card, source=old.source, kind="photo")
+                self.store.copy_photos(old.id, draft.id)
+                await self._send_preview(msg.chat_id, draft, context)
+                await notice.delete()
+                return
             if old and old.status == "pending":
                 card = await self._build_card(text, previous=old.card)
                 old.status = "cancelled"
@@ -281,13 +340,18 @@ class CardBot:
             await q.edit_message_text(f"❌ 초안 {draft.id} 취소됨")
         elif action == "edit":
             context.user_data["editing"] = draft.id
-            if draft.kind == "images":
+            if draft.kind == "photo":
+                hint = ("고칠 점을 보내 주세요. 예) 표지 제목을 더 짧게, 3장 글은 위쪽에\n(원고 형식으로 보내면 그 원고로 교체합니다)"
+                        if self.s.anthropic_enabled else "사진 순서에 맞춘 원고 전체를 다시 보내 주세요.")
+            elif draft.kind == "images":
                 hint = ("새 캡션을 '캡션:'으로 시작해 보내면 그대로 바꾸고, 그냥 요청을 보내면 AI가 고칩니다.\n예) 더 짧고 전문적으로"
                         if self.s.anthropic_enabled else "새 캡션을 보내 주세요. 마지막 줄에 '태그: a, b'로 해시태그를 넣을 수 있습니다.")
             else:
                 hint = ("수정 요청을 보내 주세요. 예) 3장 본문을 더 짧게\n(원고 형식으로 보내면 그 원고로 교체합니다)"
                         if self.s.anthropic_enabled else "고친 원고 전체를 다시 보내 주세요.")
             await q.message.reply_text(f"✏️ 초안 {draft.id} 수정\n{hint}")
+        elif action == "cardify":
+            await self._cardify(q, draft, context)
         elif action == "regen":
             await self._regenerate(q, draft, context)
         elif action == "blog":
@@ -300,7 +364,14 @@ class CardBot:
         await q.edit_message_reply_markup(None)
         notice = await q.message.reply_text("⏳ 다시 생성하는 중…")
         try:
-            if draft.kind == "images":
+            if draft.kind == "photo":
+                draft.status = "cancelled"
+                self.store.save(draft)
+                card = await self._photo_card(self.store.photos(draft.id), draft.source)
+                new = self.store.new(card, source=draft.source, kind="photo")
+                self.store.copy_photos(draft.id, new.id)
+                await self._send_preview(q.message.chat_id, new, context)
+            elif draft.kind == "images":
                 new = await asyncio.to_thread(C.caption_from_images, self.store.images(draft.id), draft.source,
                                               self.s.claude_model)
                 draft.card.caption, draft.card.hashtags = new.caption, new.hashtags

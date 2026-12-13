@@ -91,7 +91,7 @@ def test_partial_failure_then_retry(tmp_path, monkeypatch):
     from cardbot import bot as botmod
     from cardbot.config import Settings
     s = Settings()
-    s.ig_access_token, s.threads_access_token = "IG", "TH"
+    s.ig_access_token, s.threads_access_token, s.dry_run = "IG", "TH", False  # .env 설정과 무관하게
     b = botmod.CardBot(s)
     uploads = []
     monkeypatch.setattr(botmod, "upload_images", lambda *a, **k: uploads.append(1) or ["https://x/1.jpg", "https://x/2.jpg"])
