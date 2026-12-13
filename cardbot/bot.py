@@ -83,6 +83,8 @@ class CardBot:
             out.append(("instagram", "인스타"))
         if self.s.threads_enabled:
             out.append(("threads", "스레드"))
+        if self.s.dry_run and not out:
+            out = [("instagram", "인스타"), ("threads", "스레드")]
         return out
 
     def keyboard(self, draft: Draft) -> InlineKeyboardMarkup:
@@ -155,6 +157,8 @@ class CardBot:
         else:
             lines.append("➖ 스레드: 사용 안 함")
         lines.append("📝 네이버 블로그: 원고 생성 (반자동)")
+        if self.s.dry_run:
+            lines.insert(0, "🧪 테스트 모드: 게시하지 않고 내용만 보여 줍니다")
         await update.effective_message.reply_text("\n".join(lines))
 
     # ---------- 글 메시지 ----------
@@ -318,6 +322,8 @@ class CardBot:
         todo = [(k, n) for k, n in self.platforms() if k not in draft.posted]
         if not todo:
             return True
+        if self.s.dry_run:
+            return await self._dry_run(q, draft, todo)
         draft.status = "publishing"  # 중복 클릭 방지
         self.store.save(draft)
         await q.edit_message_text(f"🚀 초안 {draft.id} {'·'.join(n for _, n in todo)} 게시 중…")
@@ -359,6 +365,21 @@ class CardBot:
         await q.edit_message_text(f"🎉 게시 완료: {draft.card.title}\n{done}",
                                   reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                                       "📝 블로그 원고 다시 받기", callback_data=f"blog:{draft.id}")]]))
+        return True
+
+    async def _dry_run(self, q, draft: Draft, todo) -> bool:
+        """테스트 모드: 아무 데도 올리지 않고 올라갈 내용만 보여 준다."""
+        from .threads import fit_text, topic_tag
+        n = len(self.store.images(draft.id))
+        kind = "캐러셀" if n > 1 else "단일 게시물"
+        parts = [f"🧪 테스트 모드 — 실제로 게시하지 않았습니다 (.env의 DRY_RUN=true)\n이미지 {n}장 → {kind}"]
+        for key, name in todo:
+            if key == "instagram":
+                parts.append(f"[{name} 캡션]\n{draft.card.full_caption() or '(없음)'}")
+            else:
+                tag = topic_tag(draft.card.hashtags)
+                parts.append(f"[{name} 본문]\n{fit_text(draft.card.caption) or '(없음)'}\n주제 태그: {tag or '(없음)'}")
+        await q.edit_message_text("\n\n".join(parts)[:4000])
         return True
 
     async def _send_blog(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -435,5 +456,5 @@ def run() -> None:
     if missing := s.missing():
         raise SystemExit("❌ .env에 다음 값이 비어 있습니다: " + ", ".join(missing) + "\nREADME의 설정 순서를 따라 채워 주세요.")
     bot = CardBot(s)
-    log.info("봇 시작 — 텔레그램에서 /help 를 보내 보세요.")
+    log.info("봇 시작%s — 텔레그램에서 /help 를 보내 보세요.", " (🧪 테스트 모드: 게시 안 함)" if s.dry_run else "")
     bot.build().run_polling(allowed_updates=Update.ALL_TYPES)

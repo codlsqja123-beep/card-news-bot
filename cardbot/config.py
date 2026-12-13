@@ -45,6 +45,8 @@ class Settings:
     brand_handle: str = field(default_factory=lambda: _get("BRAND_HANDLE", ""))
     brand_color: str = field(default_factory=lambda: _get("BRAND_COLOR", "#2B59FF"))
 
+    dry_run: bool = field(default_factory=lambda: _get("DRY_RUN", "false").lower() == "true")
+
     data_dir: Path = field(default_factory=lambda: Path(_get("DATA_DIR", str(ROOT / "data"))))
 
     @property
@@ -65,4 +67,6 @@ class Settings:
             "CLOUDINARY_API_KEY": self.cloudinary_api_key,
             "CLOUDINARY_API_SECRET": self.cloudinary_api_secret,
         }
+        if self.dry_run:  # 테스트 모드: 텔레그램만 있으면 된다
+            need = {k: v for k, v in need.items() if k.startswith("TELEGRAM")}
         return [k for k, v in need.items() if not v]

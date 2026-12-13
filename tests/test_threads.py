@@ -123,3 +123,22 @@ def test_partial_failure_then_retry(tmp_path, monkeypatch):
     assert d.status == "published" and set(d.posted) == {"instagram", "threads"}
     assert calls == {"ig": 1, "th": 2} and len(uploads) == 1   # 인스타 중복 게시 없음, 이미지는 한 번만 업로드
     assert "🎉" in q.texts[-1][0]
+
+
+def test_dry_run_posts_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    from cardbot import bot as botmod
+    from cardbot.config import Settings
+    s = Settings()
+    s.dry_run, s.telegram_token, s.allowed_user_ids = True, "1:A", {1}
+    s.ig_access_token = s.threads_access_token = ""
+    assert s.missing() == []
+    b = botmod.CardBot(s)
+    monkeypatch.setattr(botmod, "upload_images", lambda *a, **k: pytest.fail("업로드하면 안 됨"))
+    b.ig.publish = b.threads.publish = lambda *a, **k: pytest.fail("게시하면 안 됨")
+    draft = b.store.new(CardNews(title="t", caption="안녕", hashtags=["브랜딩", "로고"]), source="", kind="images")
+    q = FakeQuery()
+    assert asyncio.run(b._publish(q, draft)) is True
+    text = q.texts[-1][0]
+    assert "테스트 모드" in text and "#브랜딩 #로고" in text and "주제 태그: 브랜딩" in text
+    assert b.store.get(draft.id).posted == {}
