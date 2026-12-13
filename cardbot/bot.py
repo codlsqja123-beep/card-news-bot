@@ -4,7 +4,7 @@
   · 글(원고/주제)  → 템플릿으로 카드 이미지 생성
   · 이미지 묶음     → 디자이너가 만든 이미지를 그대로 사용 (사진 설명 = 캡션)
 검토  미리보기 + [인스타 게시 + 블로그 원고] [블로그 원고만] [수정] [다시 생성] [취소]
-승인  이미지 호스팅 → 인스타 캐러셀 게시 → 링크 회신 → 네이버 블로그 원고 전송(반자동)
+승인  이미지 호스팅 → 인스타·스레드 게시 → 링크 회신 → 네이버 블로그 원고 전송(반자동)
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from .images import normalize_images
 from .instagram import InstagramClient, InstagramError, TokenStore
 from .render import render_cards
 from .storage import Draft, DraftStore
+from .threads import ThreadsClient, ThreadsError
 
 log = logging.getLogger("cardbot")
 
@@ -40,12 +41,12 @@ HELP = """카드뉴스 검토·승인 봇입니다.
 ③ 주제만 보내면 AI가 원고를 씁니다. (Claude 설정 시)
 
 미리보기에서
-✅ 인스타 게시 + 블로그 원고 · 📝 블로그 원고만 · ✏️ 수정 · ❌ 취소
+✅ 인스타·스레드 게시 + 블로그 원고 · 📝 블로그 원고만 · ✏️ 수정 · ❌ 취소
 
 네이버 블로그는 공식 글쓰기 API가 없어 '원고'까지 만들어 드립니다.
 받은 제목·본문을 스마트에디터에 붙여 넣고 [📷 사진 N] 자리에 사진을 넣어 발행하세요.
 
-/help 사용법   /status 인스타 연결 확인   /myid 내 텔레그램 ID
+/help 사용법   /status 인스타·스레드 연결 확인   /myid 내 텔레그램 ID
 
 """ + C.MANUAL_HELP
 
@@ -68,11 +69,26 @@ class CardBot:
             TokenStore(settings.data_dir / "ig_token.json", settings.ig_access_token),
             user_id=settings.ig_user_id, version=settings.ig_api_version, ai_label=settings.ig_ai_label,
         )
+        self.threads = ThreadsClient(
+            TokenStore(settings.data_dir / "threads_token.json", settings.threads_access_token),
+            user_id=settings.threads_user_id,
+        )
         self.albums: dict[int, dict] = {}   # 사용자별로 도착 중인 이미지
 
     # ---------- 공통 ----------
+    def platforms(self) -> list[tuple[str, str]]:
+        """(키, 표시 이름) — .env에 토큰이 있는 플랫폼만."""
+        out = []
+        if self.s.instagram_enabled:
+            out.append(("instagram", "인스타"))
+        if self.s.threads_enabled:
+            out.append(("threads", "스레드"))
+        return out
+
     def keyboard(self, draft: Draft) -> InlineKeyboardMarkup:
-        rows = [[InlineKeyboardButton("✅ 인스타 게시 + 블로그 원고", callback_data=f"approve:{draft.id}")],
+        todo = [name for key, name in self.platforms() if key not in draft.posted]
+        label = f"✅ {'·'.join(todo)} 게시 + 블로그 원고" if todo else "✅ 블로그 원고"
+        rows = [[InlineKeyboardButton(label, callback_data=f"approve:{draft.id}")],
                 [InlineKeyboardButton("📝 블로그 원고만", callback_data=f"blog:{draft.id}"),
                  InlineKeyboardButton("✏️ 수정", callback_data=f"edit:{draft.id}")]]
         last = []
@@ -94,7 +110,9 @@ class CardBot:
         caption = draft.card.full_caption() or "(캡션 없음 — ✏️ 수정으로 캡션을 보내 주세요)"
         await context.bot.send_message(
             chat_id,
-            f"📝 초안 {draft.id} · 이미지 {n}장\n\n[인스타 캡션 미리보기]\n{caption[:3500]}",
+            f"📝 초안 {draft.id} · 이미지 {n}장\n\n[캡션 미리보기]\n{caption[:3500]}"
+            + (f"\n\n(스레드는 500자까지, 태그는 첫 번째 #{draft.card.hashtags[0]} 하나만 붙습니다)"
+               if self.s.threads_enabled and draft.card.hashtags else ""),
             reply_markup=self.keyboard(draft),
         )
 
@@ -115,13 +133,29 @@ class CardBot:
         await update.effective_message.reply_text(HELP)
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        try:
-            me = await asyncio.to_thread(self.ig.me)
-            limit = await asyncio.to_thread(self.ig.publishing_limit)
-            usage = (limit.get("data") or [{}])[0].get("quota_usage", "?")
-            await update.effective_message.reply_text(f"✅ 인스타 연결됨: @{me.get('username')}\n최근 24시간 API 발행 수: {usage}")
-        except InstagramError as e:
-            await update.effective_message.reply_text(f"⚠️ 인스타 연결 실패: {e}")
+        lines = []
+        if self.s.instagram_enabled:
+            try:
+                me = await asyncio.to_thread(self.ig.me)
+                limit = await asyncio.to_thread(self.ig.publishing_limit)
+                usage = (limit.get("data") or [{}])[0].get("quota_usage", "?")
+                lines.append(f"✅ 인스타: @{me.get('username')} (24시간 게시 {usage}건)")
+            except InstagramError as e:
+                lines.append(f"⚠️ 인스타 연결 실패: {e}")
+        else:
+            lines.append("➖ 인스타: 사용 안 함")
+        if self.s.threads_enabled:
+            try:
+                me = await asyncio.to_thread(self.threads.me)
+                limit = await asyncio.to_thread(self.threads.publishing_limit)
+                usage = (limit.get("data") or [{}])[0].get("quota_usage", "?")
+                lines.append(f"✅ 스레드: @{me.get('username')} (24시간 게시 {usage}건)")
+            except ThreadsError as e:
+                lines.append(f"⚠️ 스레드 연결 실패: {e}")
+        else:
+            lines.append("➖ 스레드: 사용 안 함")
+        lines.append("📝 네이버 블로그: 원고 생성 (반자동)")
+        await update.effective_message.reply_text("\n".join(lines))
 
     # ---------- 글 메시지 ----------
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -280,26 +314,52 @@ class CardBot:
             await notice.edit_text(f"⚠️ 다시 생성 실패: {e}")
 
     async def _publish(self, q, draft: Draft) -> bool:
+        """아직 안 올라간 플랫폼에 게시. 하나라도 실패하면 재시도 버튼을 남긴다."""
+        todo = [(k, n) for k, n in self.platforms() if k not in draft.posted]
+        if not todo:
+            return True
         draft.status = "publishing"  # 중복 클릭 방지
         self.store.save(draft)
-        await q.edit_message_text(f"🚀 초안 {draft.id} 인스타 게시 중…")
+        await q.edit_message_text(f"🚀 초안 {draft.id} {'·'.join(n for _, n in todo)} 게시 중…")
+        errors = []
         try:
-            urls = await asyncio.to_thread(upload_images, self.store.images(draft.id), self.s.cloudinary_cloud_name,
-                                           self.s.cloudinary_api_key, self.s.cloudinary_api_secret)
-            media_id = await asyncio.to_thread(self.ig.publish, urls, draft.card.full_caption())
-            draft.media_id, draft.status = media_id, "published"
-            draft.permalink = await asyncio.to_thread(self.ig.permalink, media_id)
+            if not draft.image_urls:
+                draft.image_urls = await asyncio.to_thread(
+                    upload_images, self.store.images(draft.id), self.s.cloudinary_cloud_name,
+                    self.s.cloudinary_api_key, self.s.cloudinary_api_secret)
+                self.store.save(draft)
+        except HostingError as e:
+            errors.append(f"이미지 업로드: {e}")
+        if not errors:
+            for key, name in todo:
+                try:
+                    if key == "instagram":
+                        mid = await asyncio.to_thread(self.ig.publish, draft.image_urls, draft.card.full_caption())
+                        url = await asyncio.to_thread(self.ig.permalink, mid)
+                    else:
+                        mid = await asyncio.to_thread(self.threads.publish, draft.image_urls, draft.card.caption,
+                                                      draft.card.hashtags)
+                        url = await asyncio.to_thread(self.threads.permalink, mid)
+                    draft.posted[key] = {"id": mid, "url": url}
+                except (InstagramError, ThreadsError) as e:
+                    errors.append(f"{name}: {e}")
+                self.store.save(draft)
+
+        names = dict(self.platforms())
+        done = "\n".join(f"✅ {names.get(k, k)}: {v['url'] or v['id']}" for k, v in draft.posted.items())
+        if errors:
+            draft.status, draft.error = "pending", " / ".join(errors)  # 실패한 곳만 다시 시도 가능
             self.store.save(draft)
-            await q.edit_message_text(f"✅ 인스타 게시 완료: {draft.card.title}\n{draft.permalink or media_id}",
-                                      reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                                          "📝 블로그 원고 다시 받기", callback_data=f"blog:{draft.id}")]]))
-            return True
-        except (HostingError, InstagramError) as e:
-            draft.status, draft.error = "pending", str(e)  # 다시 시도할 수 있게 되돌림
-            self.store.save(draft)
-            await q.edit_message_text(f"⚠️ 인스타 게시 실패: {e}\n\n다시 시도하려면 아래 버튼을 누르세요.",
-                                      reply_markup=self.keyboard(draft))
+            await q.edit_message_text(
+                f"{done}\n" * bool(done) + "⚠️ 게시 실패\n" + "\n".join(errors) + "\n\n아래 버튼을 누르면 실패한 곳만 다시 올립니다.",
+                reply_markup=self.keyboard(draft))
             return False
+        draft.status = "published"
+        self.store.save(draft)
+        await q.edit_message_text(f"🎉 게시 완료: {draft.card.title}\n{done}",
+                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                      "📝 블로그 원고 다시 받기", callback_data=f"blog:{draft.id}")]]))
+        return True
 
     async def _send_blog(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
         """네이버 블로그 원고: 사진 파일(번호순) + 제목/본문/태그 + blog.txt."""
@@ -332,13 +392,18 @@ class CardBot:
 
     # ---------- 토큰 자동 갱신 ----------
     async def job_refresh_token(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        try:
-            days = (await asyncio.to_thread(self.ig.refresh_token) or 0) // 86400
-            log.info("IG token refreshed, valid %s days", days)
-        except InstagramError as e:
-            log.warning("token refresh failed: %s", e)
-            for uid in self.s.allowed_user_ids:
-                await context.bot.send_message(uid, f"⚠️ 인스타 토큰 갱신 실패: {e}\n토큰이 만료되면 새로 발급해 .env에 넣어야 합니다.")
+        clients = [("인스타", self.ig, self.s.instagram_enabled), ("스레드", self.threads, self.s.threads_enabled)]
+        for name, client, enabled in clients:
+            if not enabled:
+                continue
+            try:
+                days = (await asyncio.to_thread(client.refresh_token) or 0) // 86400
+                log.info("%s token refreshed, valid %s days", name, days)
+            except (InstagramError, ThreadsError) as e:
+                log.warning("%s token refresh failed: %s", name, e)
+                for uid in self.s.allowed_user_ids:
+                    await context.bot.send_message(
+                        uid, f"⚠️ {name} 토큰 갱신 실패: {e}\n토큰이 만료되면 새로 발급해 .env에 넣어야 합니다.")
 
     # ---------- 조립 ----------
     def build(self) -> Application:

@@ -23,6 +23,8 @@ class Draft:
     media_id: str = ""
     permalink: str = ""
     error: str = ""
+    image_urls: list = field(default_factory=list)   # 호스팅된 공개 URL (재시도 때 재사용)
+    posted: dict = field(default_factory=dict)       # 플랫폼별 결과 {"instagram": {"id", "url"}, ...}
 
 
 class DraftStore:

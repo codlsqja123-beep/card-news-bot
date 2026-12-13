@@ -29,6 +29,9 @@ class Settings:
     ig_api_version: str = field(default_factory=lambda: _get("IG_API_VERSION", "v27.0"))
     ig_ai_label: bool = field(default_factory=lambda: _get("IG_AI_LABEL", "false").lower() == "true")
 
+    threads_access_token: str = field(default_factory=lambda: _get("THREADS_ACCESS_TOKEN"))
+    threads_user_id: str = field(default_factory=lambda: _get("THREADS_USER_ID"))
+
     cloudinary_cloud_name: str = field(default_factory=lambda: _get("CLOUDINARY_CLOUD_NAME"))
     cloudinary_api_key: str = field(default_factory=lambda: _get("CLOUDINARY_API_KEY"))
     cloudinary_api_secret: str = field(default_factory=lambda: _get("CLOUDINARY_API_SECRET"))
@@ -44,12 +47,20 @@ class Settings:
 
     data_dir: Path = field(default_factory=lambda: Path(_get("DATA_DIR", str(ROOT / "data"))))
 
+    @property
+    def instagram_enabled(self) -> bool:
+        return bool(self.ig_access_token)
+
+    @property
+    def threads_enabled(self) -> bool:
+        return bool(self.threads_access_token)
+
     def missing(self) -> list[str]:
         """봇 실행에 꼭 필요한데 비어 있는 항목."""
         need = {
             "TELEGRAM_BOT_TOKEN": self.telegram_token,
             "TELEGRAM_ALLOWED_USER_IDS": self.allowed_user_ids,
-            "IG_ACCESS_TOKEN": self.ig_access_token,
+            "IG_ACCESS_TOKEN 또는 THREADS_ACCESS_TOKEN": self.ig_access_token or self.threads_access_token,
             "CLOUDINARY_CLOUD_NAME": self.cloudinary_cloud_name,
             "CLOUDINARY_API_KEY": self.cloudinary_api_key,
             "CLOUDINARY_API_SECRET": self.cloudinary_api_secret,

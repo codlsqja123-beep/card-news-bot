@@ -9,16 +9,20 @@ def check() -> None:
     """키·연결 상태 점검 (아무것도 게시하지 않는다)."""
     from .config import Settings
     from .instagram import InstagramClient, InstagramError, TokenStore
+    from .threads import ThreadsClient, ThreadsError
 
     s = Settings()
     ok = True
     for name, val in [("TELEGRAM_BOT_TOKEN", s.telegram_token), ("TELEGRAM_ALLOWED_USER_IDS", s.allowed_user_ids),
-                      ("IG_ACCESS_TOKEN", s.ig_access_token), ("CLOUDINARY_CLOUD_NAME", s.cloudinary_cloud_name),
+                      ("IG_ACCESS_TOKEN 또는 THREADS_ACCESS_TOKEN", s.ig_access_token or s.threads_access_token),
+                      ("CLOUDINARY_CLOUD_NAME", s.cloudinary_cloud_name),
                       ("CLOUDINARY_API_KEY", s.cloudinary_api_key), ("CLOUDINARY_API_SECRET", s.cloudinary_api_secret)]:
         print(f"{'✅' if val else '❌'} {name}")
         ok &= bool(val)
     print(f"{'✅' if s.anthropic_enabled else '➖'} AI 원고 생성 (선택) — {'켜짐' if s.anthropic_enabled else '꺼짐: 원고 직접 입력만 가능'}")
-    if s.ig_access_token:
+    if not s.ig_access_token:
+        print("➖ 인스타: IG_ACCESS_TOKEN 없음 (사용 안 함)")
+    else:
         try:
             ig = InstagramClient(TokenStore(s.data_dir / "ig_token.json", s.ig_access_token), s.ig_user_id, s.ig_api_version)
             me = ig.me()
@@ -26,6 +30,17 @@ def check() -> None:
         except InstagramError as e:
             ok = False
             print(f"❌ 인스타 연결 실패: {e}")
+    if s.threads_access_token:
+        try:
+            th = ThreadsClient(TokenStore(s.data_dir / "threads_token.json", s.threads_access_token), s.threads_user_id)
+            me = th.me()
+            print(f"✅ 스레드 연결: @{me.get('username')} (THREADS_USER_ID={me.get('id')})")
+        except ThreadsError as e:
+            ok = False
+            print(f"❌ 스레드 연결 실패: {e}")
+    else:
+        print("➖ 스레드: THREADS_ACCESS_TOKEN 없음 (사용 안 함)")
+    print("📝 네이버 블로그: 원고 생성만 (설정 불필요)")
     sys.exit(0 if ok else 1)
 
 
