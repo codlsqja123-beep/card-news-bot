@@ -107,4 +107,12 @@ def test_bot_builds(monkeypatch, tmp_path):
     s = Settings()
     s.telegram_token, s.allowed_user_ids = "123:ABC", {1}
     app = CardBot(s).build()
-    assert len(app.handlers[0]) == 5
+    assert len(app.handlers[0]) == 6
+
+
+def test_single_image_publish(tmp_path):
+    log = []
+    ig = InstagramClient(TokenStore(tmp_path / "t.json", "TOKEN"), user_id="9", http=_fake_ig(log), poll_interval=0)
+    assert ig.publish(["https://x/1.jpg"], "c") == "post1"
+    posts = [prm for m, _, prm in log if m == "POST"]
+    assert "is_carousel_item" not in posts[0] and posts[0]["caption"] == "c"

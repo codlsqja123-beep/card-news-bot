@@ -119,6 +119,17 @@ class InstagramClient:
         self._wait_ready(carousel)
         return self._request("POST", f"{self.base}/{self._uid()}/media_publish", creation_id=carousel)["id"]
 
+    def publish_single(self, image_url: str, caption: str) -> str:
+        container = self._create_container(image_url=image_url, caption=caption)
+        self._wait_ready(container)
+        return self._request("POST", f"{self.base}/{self._uid()}/media_publish", creation_id=container)["id"]
+
+    def publish(self, image_urls: list[str], caption: str) -> str:
+        """1장이면 단일 게시물, 2~20장이면 캐러셀."""
+        if len(image_urls) == 1:
+            return self.publish_single(image_urls[0], caption)
+        return self.publish_carousel(image_urls, caption)
+
     def permalink(self, media_id: str) -> str:
         try:
             return self._request("GET", f"{self.base}/{media_id}", fields="permalink").get("permalink", "")

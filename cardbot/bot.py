@@ -1,33 +1,50 @@
 """텔레그램 검토·승인 봇.
 
-흐름: 원고/주제 전송 → 카드 렌더 → 미리보기 + [업로드][수정][다시 생성][취소]
-      → 업로드 승인 시 이미지 호스팅 → 인스타 캐러셀 발행 → 링크 회신
+입력 두 가지
+  · 글(원고/주제)  → 템플릿으로 카드 이미지 생성
+  · 이미지 묶음     → 디자이너가 만든 이미지를 그대로 사용 (사진 설명 = 캡션)
+검토  미리보기 + [인스타 게시 + 블로그 원고] [블로그 원고만] [수정] [다시 생성] [취소]
+승인  이미지 호스팅 → 인스타 캐러셀 게시 → 링크 회신 → 네이버 블로그 원고 전송(반자동)
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument, InputMediaPhoto,
+                      Message, Update)
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
+from . import blog as B
 from . import content as C
 from .config import Settings
 from .hosting import HostingError, upload_images
+from .images import normalize_images
 from .instagram import InstagramClient, InstagramError, TokenStore
 from .render import render_cards
 from .storage import Draft, DraftStore
 
 log = logging.getLogger("cardbot")
 
+ALBUM_WAIT = 3.0   # 앨범(여러 장)이 다 도착할 때까지 기다리는 초
+MAX_IMAGES = 20    # 인스타 캐러셀 최대 장수
+
 HELP = """카드뉴스 검토·승인 봇입니다.
 
-① 원고를 보내면 그대로 카드로 만듭니다.
-② 주제나 자료(기사 본문 등)만 보내면 AI가 원고를 씁니다. (Claude 설정 시)
-③ 미리보기를 보고 [인스타 업로드]를 누르면 바로 게시됩니다.
+① 디자인한 이미지를 여러 장 한 번에 보내면 그 순서대로 올립니다.
+   · 사진 설명(캡션)에 쓴 글이 인스타 캡션이 됩니다. '태그:' 줄은 해시태그로.
+   · 화질을 지키려면 '파일'로 보내세요 (사진으로 보내면 텔레그램이 압축합니다).
+② 글로 원고를 보내면 템플릿으로 카드를 만들어 줍니다.
+③ 주제만 보내면 AI가 원고를 씁니다. (Claude 설정 시)
 
-명령어
+미리보기에서
+✅ 인스타 게시 + 블로그 원고 · 📝 블로그 원고만 · ✏️ 수정 · ❌ 취소
+
+네이버 블로그는 공식 글쓰기 API가 없어 '원고'까지 만들어 드립니다.
+받은 제목·본문을 스마트에디터에 붙여 넣고 [📷 사진 N] 자리에 사진을 넣어 발행하세요.
+
 /help 사용법   /status 인스타 연결 확인   /myid 내 텔레그램 ID
 
 """ + C.MANUAL_HELP
@@ -38,6 +55,11 @@ async def cmd_myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"내 텔레그램 ID: {update.effective_user.id}\n.env의 TELEGRAM_ALLOWED_USER_IDS에 넣으세요.")
 
 
+def _chunks(items: list, n: int = 10):
+    for i in range(0, len(items), n):
+        yield items[i:i + n]
+
+
 class CardBot:
     def __init__(self, settings: Settings):
         self.s = settings
@@ -46,14 +68,19 @@ class CardBot:
             TokenStore(settings.data_dir / "ig_token.json", settings.ig_access_token),
             user_id=settings.ig_user_id, version=settings.ig_api_version, ai_label=settings.ig_ai_label,
         )
+        self.albums: dict[int, dict] = {}   # 사용자별로 도착 중인 이미지
 
     # ---------- 공통 ----------
-    def keyboard(self, draft_id: str) -> InlineKeyboardMarkup:
-        row2 = [InlineKeyboardButton("✏️ 수정", callback_data=f"edit:{draft_id}")]
+    def keyboard(self, draft: Draft) -> InlineKeyboardMarkup:
+        rows = [[InlineKeyboardButton("✅ 인스타 게시 + 블로그 원고", callback_data=f"approve:{draft.id}")],
+                [InlineKeyboardButton("📝 블로그 원고만", callback_data=f"blog:{draft.id}"),
+                 InlineKeyboardButton("✏️ 수정", callback_data=f"edit:{draft.id}")]]
+        last = []
         if self.s.anthropic_enabled:
-            row2.append(InlineKeyboardButton("🔁 다시 생성", callback_data=f"regen:{draft_id}"))
-        row2.append(InlineKeyboardButton("❌ 취소", callback_data=f"cancel:{draft_id}"))
-        return InlineKeyboardMarkup([[InlineKeyboardButton("✅ 인스타 업로드", callback_data=f"approve:{draft_id}")], row2])
+            last.append(InlineKeyboardButton("🔁 다시 생성", callback_data=f"regen:{draft.id}"))
+        last.append(InlineKeyboardButton("❌ 취소", callback_data=f"cancel:{draft.id}"))
+        rows.append(last)
+        return InlineKeyboardMarkup(rows)
 
     async def _build_card(self, text: str, previous: C.CardNews | None = None) -> C.CardNews:
         if C.looks_manual(text):
@@ -62,17 +89,26 @@ class CardBot:
             raise C.ContentError("AI 원고 생성이 꺼져 있습니다. 아래 형식으로 원고를 보내 주세요.\n\n" + C.MANUAL_HELP)
         return await asyncio.to_thread(C.generate_with_claude, text, self.s.claude_model, previous)
 
-    async def _send_preview(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
-        paths = await asyncio.to_thread(render_cards, draft.card, self.store.dir(draft.id),
-                                        self.s.brand_name, self.s.brand_handle, self.s.brand_color)
-        media = [InputMediaPhoto(p.read_bytes()) for p in paths]
-        await context.bot.send_media_group(chat_id, media)  # 최대 10장
-        caption = draft.card.full_caption() or "(캡션 없음)"
+    async def _send_review(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
+        n = len(self.store.images(draft.id))
+        caption = draft.card.full_caption() or "(캡션 없음 — ✏️ 수정으로 캡션을 보내 주세요)"
         await context.bot.send_message(
             chat_id,
-            f"📝 초안 {draft.id} · 카드 {len(paths)}장\n\n[캡션 미리보기]\n{caption[:3500]}",
-            reply_markup=self.keyboard(draft.id),
+            f"📝 초안 {draft.id} · 이미지 {n}장\n\n[인스타 캡션 미리보기]\n{caption[:3500]}",
+            reply_markup=self.keyboard(draft),
         )
+
+    async def _send_preview(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if draft.kind == "template":
+            await asyncio.to_thread(render_cards, draft.card, self.store.dir(draft.id),
+                                    self.s.brand_name, self.s.brand_handle, self.s.brand_color)
+        for group in _chunks(self.store.images(draft.id)):
+            media = [InputMediaPhoto(p.read_bytes()) for p in group]
+            if len(media) == 1:
+                await context.bot.send_photo(chat_id, media[0].media)
+            else:
+                await context.bot.send_media_group(chat_id, media)
+        await self._send_review(chat_id, draft, context)
 
     # ---------- 명령어 ----------
     async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -87,14 +123,18 @@ class CardBot:
         except InstagramError as e:
             await update.effective_message.reply_text(f"⚠️ 인스타 연결 실패: {e}")
 
-    # ---------- 메시지 ----------
+    # ---------- 글 메시지 ----------
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.effective_message
         text = msg.text or ""
         editing_id = context.user_data.pop("editing", None)
-        notice = await msg.reply_text("⏳ 수정본을 만드는 중…" if editing_id else "⏳ 카드뉴스를 만드는 중…")
+        old = self.store.get(editing_id) if editing_id else None
+        if old and old.status == "pending" and old.kind == "images":
+            await self._edit_image_caption(msg, old, text, context)
+            return
+        notice = await msg.reply_text("⏳ 수정본을 만드는 중…" if old else "⏳ 카드뉴스를 만드는 중…")
         try:
-            if editing_id and (old := self.store.get(editing_id)) and old.status == "pending":
+            if old and old.status == "pending":
                 card = await self._build_card(text, previous=old.card)
                 old.status = "cancelled"
                 self.store.save(old)
@@ -109,6 +149,77 @@ class CardBot:
             log.exception("draft failed")
             await notice.edit_text(f"⚠️ 카드 생성 실패: {e}")
 
+    async def _edit_image_caption(self, msg: Message, draft: Draft, text: str, context) -> None:
+        """이미지 초안의 캡션 수정. '캡션:'으로 시작하거나 AI가 꺼져 있으면 그대로 교체, 아니면 AI에 요청."""
+        try:
+            if text.startswith("캡션:") or not self.s.anthropic_enabled:
+                draft.card.caption, tags = C.parse_caption(text)
+                draft.card.hashtags = tags or draft.card.hashtags
+            else:
+                notice = await msg.reply_text("⏳ 캡션을 고치는 중…")
+                note = f"현재 캡션:\n{draft.card.full_caption()}\n\n수정 요청: {text}"
+                new = await asyncio.to_thread(C.caption_from_images, self.store.images(draft.id), note, self.s.claude_model)
+                draft.card.caption, draft.card.hashtags = new.caption, new.hashtags
+                await notice.delete()
+            self.store.save(draft)
+            await self._send_review(msg.chat_id, draft, context)
+        except C.ContentError as e:
+            await msg.reply_text(f"⚠️ {e}")
+
+    # ---------- 이미지 메시지 (앨범 모으기) ----------
+    async def on_image(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.effective_message
+        uid = update.effective_user.id
+        if msg.photo:
+            file_id = msg.photo[-1].file_id  # 가장 큰 해상도
+        else:
+            file_id = msg.document.file_id
+        album = self.albums.setdefault(uid, {"items": [], "caption": "", "chat_id": msg.chat_id})
+        album["items"].append((msg.message_id, file_id))
+        if msg.caption:
+            album["caption"] = msg.caption
+        for job in context.job_queue.get_jobs_by_name(f"album-{uid}"):
+            job.schedule_removal()
+        context.job_queue.run_once(self._finish_album, ALBUM_WAIT, name=f"album-{uid}",
+                                   chat_id=msg.chat_id, user_id=uid)
+
+    async def _finish_album(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        uid, chat_id = context.job.user_id, context.job.chat_id
+        album = self.albums.pop(uid, None)
+        if not album:
+            return
+        items = sorted(album["items"])
+        if len(items) > MAX_IMAGES:
+            await context.bot.send_message(chat_id, f"⚠️ 인스타 캐러셀은 최대 {MAX_IMAGES}장입니다. 앞의 {MAX_IMAGES}장만 씁니다.")
+            items = items[:MAX_IMAGES]
+        notice = await context.bot.send_message(chat_id, f"⏳ 이미지 {len(items)}장을 정리하는 중…")
+        try:
+            caption, tags = C.parse_caption(album["caption"])
+            title = caption.split("\n")[0][:40] if caption else "업로드 이미지"
+            draft = self.store.new(C.CardNews(title=title, caption=caption, hashtags=tags),
+                                   source=album["caption"], kind="images")
+            src_dir = self.store.dir(draft.id) / "src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            sources: list[Path] = []
+            for n, (_, file_id) in enumerate(items, start=1):
+                f = await context.bot.get_file(file_id)
+                path = src_dir / f"{n:02d}{Path(f.file_path or '').suffix or '.jpg'}"
+                await f.download_to_drive(path)
+                sources.append(path)
+            await asyncio.to_thread(normalize_images, sources, self.store.dir(draft.id))
+            if not caption and self.s.anthropic_enabled:
+                await notice.edit_text("⏳ 이미지를 보고 캡션을 쓰는 중…")
+                new = await asyncio.to_thread(C.caption_from_images, self.store.images(draft.id), "", self.s.claude_model)
+                draft.card = new
+                self.store.save(draft)
+            if len(items) == 1:
+                await context.bot.send_message(chat_id, "ℹ️ 1장은 캐러셀이 아니라 단일 게시물로 올라갑니다.")
+            await self._send_review(chat_id, draft, context)
+            await notice.delete()
+        except Exception as e:
+            log.exception("album failed")
+            await notice.edit_text(f"⚠️ 이미지 처리 실패: {e}")
+
     # ---------- 버튼 ----------
     async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
@@ -120,7 +231,8 @@ class CardBot:
         if not draft:
             await q.answer("초안을 찾을 수 없습니다.", show_alert=True)
             return
-        if draft.status != "pending":
+        allowed_states = ("pending", "published") if action == "blog" else ("pending",)
+        if draft.status not in allowed_states:
             await q.answer(f"이미 처리된 초안입니다 ({draft.status}).", show_alert=True)
             return
         await q.answer()
@@ -131,42 +243,92 @@ class CardBot:
             await q.edit_message_text(f"❌ 초안 {draft.id} 취소됨")
         elif action == "edit":
             context.user_data["editing"] = draft.id
-            hint = "수정 요청을 보내 주세요. 예) 3장 본문을 더 짧게, 표지 제목 바꿔줘" if self.s.anthropic_enabled \
-                else "고친 원고 전체를 다시 보내 주세요."
-            await q.message.reply_text(f"✏️ 초안 {draft.id} 수정\n{hint}\n(원고 형식으로 보내면 그 원고로 교체합니다)")
+            if draft.kind == "images":
+                hint = ("새 캡션을 '캡션:'으로 시작해 보내면 그대로 바꾸고, 그냥 요청을 보내면 AI가 고칩니다.\n예) 더 짧고 전문적으로"
+                        if self.s.anthropic_enabled else "새 캡션을 보내 주세요. 마지막 줄에 '태그: a, b'로 해시태그를 넣을 수 있습니다.")
+            else:
+                hint = ("수정 요청을 보내 주세요. 예) 3장 본문을 더 짧게\n(원고 형식으로 보내면 그 원고로 교체합니다)"
+                        if self.s.anthropic_enabled else "고친 원고 전체를 다시 보내 주세요.")
+            await q.message.reply_text(f"✏️ 초안 {draft.id} 수정\n{hint}")
         elif action == "regen":
-            await q.edit_message_reply_markup(None)
-            draft.status = "cancelled"
-            self.store.save(draft)
-            notice = await q.message.reply_text("⏳ 다시 생성하는 중…")
-            try:
-                card = await asyncio.to_thread(C.generate_with_claude, draft.source, self.s.claude_model, None) \
-                    if not C.looks_manual(draft.source) else draft.card
+            await self._regenerate(q, draft, context)
+        elif action == "blog":
+            await self._send_blog(q.message.chat_id, draft, context)
+        elif action == "approve":
+            if await self._publish(q, draft):
+                await self._send_blog(q.message.chat_id, draft, context)
+
+    async def _regenerate(self, q, draft: Draft, context) -> None:
+        await q.edit_message_reply_markup(None)
+        notice = await q.message.reply_text("⏳ 다시 생성하는 중…")
+        try:
+            if draft.kind == "images":
+                new = await asyncio.to_thread(C.caption_from_images, self.store.images(draft.id), draft.source,
+                                              self.s.claude_model)
+                draft.card.caption, draft.card.hashtags = new.caption, new.hashtags
+                self.store.save(draft)
+                await self._send_review(q.message.chat_id, draft, context)
+            else:
+                draft.status = "cancelled"
+                self.store.save(draft)
+                card = draft.card if C.looks_manual(draft.source) else \
+                    await asyncio.to_thread(C.generate_with_claude, draft.source, self.s.claude_model, None)
                 new = self.store.new(card, source=draft.source)
                 await self._send_preview(q.message.chat_id, new, context)
-                await notice.delete()
-            except Exception as e:
-                await notice.edit_text(f"⚠️ 다시 생성 실패: {e}")
-        elif action == "approve":
-            await self._publish(q, draft)
+            await notice.delete()
+        except Exception as e:
+            await notice.edit_text(f"⚠️ 다시 생성 실패: {e}")
 
-    async def _publish(self, q, draft: Draft) -> None:
+    async def _publish(self, q, draft: Draft) -> bool:
         draft.status = "publishing"  # 중복 클릭 방지
         self.store.save(draft)
-        await q.edit_message_text(f"🚀 초안 {draft.id} 인스타 업로드 중…")
+        await q.edit_message_text(f"🚀 초안 {draft.id} 인스타 게시 중…")
         try:
             urls = await asyncio.to_thread(upload_images, self.store.images(draft.id), self.s.cloudinary_cloud_name,
                                            self.s.cloudinary_api_key, self.s.cloudinary_api_secret)
-            media_id = await asyncio.to_thread(self.ig.publish_carousel, urls, draft.card.full_caption())
+            media_id = await asyncio.to_thread(self.ig.publish, urls, draft.card.full_caption())
             draft.media_id, draft.status = media_id, "published"
             draft.permalink = await asyncio.to_thread(self.ig.permalink, media_id)
             self.store.save(draft)
-            await q.edit_message_text(f"✅ 업로드 완료: {draft.card.title}\n{draft.permalink or media_id}")
+            await q.edit_message_text(f"✅ 인스타 게시 완료: {draft.card.title}\n{draft.permalink or media_id}",
+                                      reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                          "📝 블로그 원고 다시 받기", callback_data=f"blog:{draft.id}")]]))
+            return True
         except (HostingError, InstagramError) as e:
             draft.status, draft.error = "pending", str(e)  # 다시 시도할 수 있게 되돌림
             self.store.save(draft)
-            await q.edit_message_text(f"⚠️ 업로드 실패: {e}\n\n다시 시도하려면 아래 버튼을 누르세요.",
-                                      reply_markup=self.keyboard(draft.id))
+            await q.edit_message_text(f"⚠️ 인스타 게시 실패: {e}\n\n다시 시도하려면 아래 버튼을 누르세요.",
+                                      reply_markup=self.keyboard(draft))
+            return False
+
+    async def _send_blog(self, chat_id: int, draft: Draft, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """네이버 블로그 원고: 사진 파일(번호순) + 제목/본문/태그 + blog.txt."""
+        images = self.store.images(draft.id)
+        notice = await context.bot.send_message(chat_id, "⏳ 네이버 블로그 원고를 쓰는 중…")
+        try:
+            if self.s.anthropic_enabled:
+                post = await asyncio.to_thread(B.with_claude, draft.card, images, self.s.brand_name, self.s.claude_model)
+            else:
+                post = B.from_card(draft.card, len(images), self.s.brand_name)
+            txt = post.save(self.store.dir(draft.id))
+            await notice.edit_text("📝 네이버 블로그 원고\n사진 파일 번호 = 본문의 [📷 사진 N] 번호입니다.")
+            named = [(p, f"사진{n:02d}.jpg") for n, p in enumerate(images, start=1)]
+            for group in _chunks(named):
+                if len(group) == 1:
+                    await context.bot.send_document(chat_id, group[0][0].read_bytes(), filename=group[0][1])
+                else:
+                    await context.bot.send_media_group(
+                        chat_id, [InputMediaDocument(p.read_bytes(), filename=name) for p, name in group])
+            await context.bot.send_message(chat_id, f"[제목]\n{post.title}")
+            body = post.body_text()
+            for i in range(0, len(body), 3900):
+                await context.bot.send_message(chat_id, ("[본문]\n" if i == 0 else "") + body[i:i + 3900])
+            await context.bot.send_message(chat_id, f"[태그]\n{post.tags_text()}")
+            await context.bot.send_document(chat_id, txt.read_bytes(), filename=f"블로그원고_{draft.id}.txt",
+                                            caption="네이버 블로그 → 글쓰기 → 제목·본문 붙여넣기 → [📷 사진 N] 자리에 사진 N 넣기 → 태그 입력 → 발행")
+        except Exception as e:
+            log.exception("blog failed")
+            await notice.edit_text(f"⚠️ 블로그 원고 생성 실패: {e}")
 
     # ---------- 토큰 자동 갱신 ----------
     async def job_refresh_token(self, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -185,8 +347,9 @@ class CardBot:
         app.add_handler(CommandHandler("myid", cmd_myid))  # ID 확인은 누구나 가능
         app.add_handler(CommandHandler(["start", "help"], self.cmd_help, filters=allowed))
         app.add_handler(CommandHandler("status", self.cmd_status, filters=allowed))
+        app.add_handler(MessageHandler(allowed & (filters.PHOTO | filters.Document.IMAGE), self.on_image))
         app.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, self.on_text))
-        app.add_handler(CallbackQueryHandler(self.on_button))  # 버튼은 아래에서 사용자 확인
+        app.add_handler(CallbackQueryHandler(self.on_button))  # 버튼은 on_button에서 사용자 확인
         app.job_queue.run_repeating(self.job_refresh_token, interval=24 * 3600, first=3600)
         return app
 

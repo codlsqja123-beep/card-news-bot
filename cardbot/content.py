@@ -135,9 +135,6 @@ SCHEMA = {
 
 def generate_with_claude(request: str, model: str, previous: CardNews | None = None) -> CardNews:
     """주제/자료(request)로 원고를 만든다. previous가 있으면 수정 요청으로 처리."""
-    import anthropic
-
-    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY 또는 `ant auth login` 자격증명 사용
     if previous is None:
         user = f"다음 주제/자료로 카드뉴스 원고를 만들어줘.\n\n{request}"
     else:
@@ -146,24 +143,86 @@ def generate_with_claude(request: str, model: str, previous: CardNews | None = N
             f"[현재 원고]\n{json.dumps(previous.to_dict(), ensure_ascii=False, indent=2)}\n\n"
             f"[수정 요청]\n{request}"
         )
-    response = client.beta.messages.create(
-        model=model,
-        max_tokens=16000,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user}],
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",  # 안전 분류기가 거절하면 서버가 대체 모델로 재시도
-    )
-    if response.stop_reason == "refusal":
-        raise ContentError("AI가 이 주제의 원고 작성을 거절했습니다. 주제를 바꾸거나 원고를 직접 보내 주세요.")
-    if response.stop_reason == "max_tokens":
-        raise ContentError("AI 응답이 너무 길어 잘렸습니다. 자료를 줄여서 다시 보내 주세요.")
-    text = "".join(b.text for b in response.content if b.type == "text")
     try:
-        card = CardNews.from_dict(json.loads(text))
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        card = CardNews.from_dict(claude_json(SYSTEM_PROMPT, user, SCHEMA, model))
+    except (KeyError, TypeError) as e:
         raise ContentError(f"AI 응답을 읽지 못했습니다: {e}") from e
     card.slides = card.slides[: MAX_SLIDES - 2]
     validate(card)
     return card
+
+
+def claude_json(system: str, user_content, schema: dict, model: str) -> dict:
+    """Claude에 구조화 출력(JSON 스키마)으로 요청하고 dict를 돌려준다."""
+    import anthropic
+
+    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY 또는 `ant auth login` 자격증명 사용
+    response = client.beta.messages.create(
+        model=model,
+        max_tokens=16000,
+        system=system,
+        messages=[{"role": "user", "content": user_content}],
+        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # 안전 분류기가 거절하면 서버가 대체 모델로 재시도
+    )
+    if response.stop_reason == "refusal":
+        raise ContentError("AI가 이 요청의 작성을 거절했습니다. 내용을 바꾸거나 직접 작성해 주세요.")
+    if response.stop_reason == "max_tokens":
+        raise ContentError("AI 응답이 너무 길어 잘렸습니다. 자료를 줄여서 다시 보내 주세요.")
+    text = "".join(b.text for b in response.content if b.type == "text")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ContentError(f"AI 응답을 읽지 못했습니다: {e}") from e
+
+
+def image_blocks(paths, max_images: int = 10, max_side: int = 1024) -> list[dict]:
+    """이미지를 Claude 입력용 base64 블록으로 (긴 변 1024px로 줄여 비용 절약)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    blocks = []
+    for p in list(paths)[:max_images]:
+        img = Image.open(p).convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=85)
+        blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                   "data": base64.standard_b64encode(buf.getvalue()).decode()}})
+    return blocks
+
+
+def parse_caption(text: str) -> tuple[str, list[str]]:
+    """'태그:' 줄을 해시태그로 떼어 낸 캡션."""
+    lines, tags = [], []
+    for ln in text.strip().split("\n"):
+        if ln.startswith("태그:"):
+            tags = [t.strip().lstrip("#") for t in ln[3:].replace("#", ",").split(",") if t.strip()]
+        else:
+            lines.append(ln[3:].strip() if ln.startswith("캡션:") else ln)
+    return "\n".join(lines).strip(), tags
+
+
+CAPTION_SYSTEM = """너는 디자인 스튜디오의 인스타그램 담당자다. 첨부된 카드뉴스/디자인 이미지를 보고 게시물 캡션을 쓴다.
+- 이미지에 실제로 보이는 내용만 근거로 쓴다. 보이지 않는 수치·고객명·사실을 지어내지 않는다.
+- title: 이 게시물을 한 줄로 요약한 제목(20자 이내).
+- caption: 3~6줄. 첫 줄은 피드에서 '더 보기' 전에 보이는 후킹 문장. 마지막 줄은 저장·문의를 권하는 한 문장.
+- hashtags: 5~12개, # 없이 단어만. 디자인 업종 태그와 주제 태그를 섞는다."""
+
+CAPTION_SCHEMA = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}, "caption": {"type": "string"},
+                   "hashtags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["title", "caption", "hashtags"],
+    "additionalProperties": False,
+}
+
+
+def caption_from_images(paths, note: str, model: str) -> CardNews:
+    """업로드된 이미지(와 메모)로 제목·캡션·해시태그를 만든다."""
+    content = image_blocks(paths) + [{"type": "text", "text": f"메모(있으면 반영): {note or '없음'}"}]
+    d = claude_json(CAPTION_SYSTEM, content, CAPTION_SCHEMA, model)
+    return CardNews(title=d["title"], caption=d["caption"], hashtags=d["hashtags"])

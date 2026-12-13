@@ -17,6 +17,7 @@ class Draft:
     id: str
     card: CardNews
     source: str = ""          # 사용자가 보낸 원문(주제 또는 원고)
+    kind: str = "template"    # template: 글로 카드 생성 / images: 업로드한 이미지 그대로
     status: str = "pending"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     media_id: str = ""
@@ -35,8 +36,8 @@ class DraftStore:
     def images(self, draft_id: str) -> list[Path]:
         return sorted(self.dir(draft_id).glob("*.jpg"))
 
-    def new(self, card: CardNews, source: str) -> Draft:
-        d = Draft(id=datetime.now().strftime("%m%d%H%M") + secrets.token_hex(2), card=card, source=source)
+    def new(self, card: CardNews, source: str, kind: str = "template") -> Draft:
+        d = Draft(id=datetime.now().strftime("%m%d%H%M") + secrets.token_hex(2), card=card, source=source, kind=kind)
         self.save(d)
         return d
 
