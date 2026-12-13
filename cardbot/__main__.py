@@ -3,6 +3,7 @@
   python -m cardbot setup        설정 도우미 (질문에 답하면 .env 자동 작성)
   python -m cardbot set KEY=값   값 하나 넣기 (예: set TELEGRAM_BOT_TOKEN=123:ABC)
   python -m cardbot telegram-id  봇에게 메시지 보낸 사람의 ID를 찾아 등록
+  python -m cardbot submit 원고.json 사진...  Claude Code가 만든 카드뉴스를 텔레그램 승인 대기로 보내기 (--preview: 이미지만)
   python -m cardbot check        키·연결 상태 점검 (게시하지 않음)
   python -m cardbot preview 원고.txt   카드 이미지만 만들어 보기
 """
@@ -79,6 +80,9 @@ def main() -> None:
         if cmd == "setup" and code == 0:
             check()
         sys.exit(code)
+    elif cmd == "submit":
+        from .submit import main as submit
+        sys.exit(submit(sys.argv[2:]))
     elif cmd == "check":
         check()
     elif cmd == "preview" and len(sys.argv) > 2:

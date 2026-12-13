@@ -50,6 +50,20 @@ cp .env.example .env
 python -m cardbot setup     # 설정 도우미 (또는 Claude Code에 키를 붙여 넣기)
 ```
 
+## API 키 없이 Claude Code로 카드뉴스 만들기
+
+Anthropic API 키가 없어도, Claude Code(Claude 구독)에서 카드뉴스를 만들어 텔레그램 승인으로 넘길 수 있습니다.
+
+1. 이 폴더를 Claude Code로 열고, 사진을 첨부하거나 사진이 있는 폴더를 알려 준 뒤 간단히 설명합니다.
+   예) "대전 ○○카페 브랜딩 작업이야. 로고랑 패키지 강조해서 카드뉴스 만들어줘"
+2. Claude가 사진을 보고 표지·장별 문구·캡션·해시태그를 쓰고, 글이 얼굴·제품을 가리지 않게 위/아래를 정해 카드를 만들어 보여 줍니다.
+3. 괜찮으면 "텔레그램으로 보내줘" → 텔레그램에 미리보기와 승인 버튼이 옵니다.
+4. 텔레그램에서 **[✅ 게시]** → 인스타·스레드에 자동 발행, 블로그 원고 전달.
+
+- 봇(`python -m cardbot`)이 켜져 있어야 승인 버튼이 동작합니다. Claude Code에 "봇 켜줘"라고 하면 됩니다.
+- 직접 실행: `python -m cardbot submit 원고.json 사진1.jpg 사진2.jpg …` (`--preview`를 붙이면 보내지 않고 이미지만 `data/preview/`에 만듭니다). 원고 형식은 `cardbot/submit.py` 맨 위에 있습니다.
+- 수정은 Claude Code에 말로 요청하면 다시 만들어 다시 보냅니다.
+
 ## 키 발급과 연결 → [설정가이드.md](설정가이드.md)
 
 `.env` 파일을 직접 고칠 필요 없습니다. 키를 받을 때마다 둘 중 하나로 붙여 넣으면 됩니다.
@@ -170,6 +184,7 @@ AI가 켜져 있으면 이미지와 캡션을 보고 1,500~2,500자 블로그 �
 cardbot/
   bot.py          텔레그램 검토·승인 흐름
   content.py      원고 파싱 / Claude 원고·캡션 생성
+  submit.py       Claude Code가 만든 카드뉴스 → 텔레그램 승인 대기
   images.py       업로드 이미지 → 인스타 규격 JPEG, 사진 카드 배경 준비
   blog.py         네이버 블로그 원고
   render.py       HTML → JPEG 카드 렌더링 (Playwright)
